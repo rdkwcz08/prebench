@@ -1,0 +1,243 @@
+#:schema ../../docs/prebench.schema.json
+# Paillasse du catalogue initial (section 8.4), critère de passage de la
+# phase 3 : les dix composants sur une Nucleo-F401RE, tous actifs ensemble.
+#   A0 (PA0)  potentiomètre        : position du servomoteur, hauteur du buzzer
+#   A1 (PA1)  LED rouge            : battement de cœur
+#   A2 (PA4)  bouton (pull-up)     : change le mode (couleur de la LED RGB et
+#                                    du ruban, bip du buzzer)
+#   D12, D11, A3 (PA6, PA7, PB0)   : LED RGB à cathode commune, TIM3 CH1 à CH3
+#                                    à 1 kHz ; intensité réglée par le curseur
+#                                    du joker I2C
+#   D10 (PB6) servomoteur          : TIM4_CH1, 50 Hz
+#   D6 (PB10) buzzer passif        : TIM2_CH3, fréquence suivant le potentiomètre
+#   D7 (PA8)  ruban WS2812 (8 LED) : TIM1_CH1 et DMA, comme tests/ws2812-chase
+#   D15/D14 (PB8/PB9) I2C1         : OLED 0x3C, MPU6050 0x68, joker I2C 0x50
+#   D3/D5/D4 (PB3/PB4/PB5) SPI3    : TFT ILI9341 (SCK, SDO, SDI), CS D8 (PA9),
+#                                    DC D9 (PC7), RESET D2 (PA10)
+# LD2 (PA5) reste libre. USART2 (port série du ST-LINK) envoie l'état au
+# traceur.
+
+format_version = 1
+board          = "nucleo-f401re"
+framework      = "stm32-hal"
+
+[build]
+system = "cmake"
+
+[[components]]
+id = "pot1"
+type = "potentiometer"
+pos = [-104, 240]
+
+[[components]]
+id = "led1"
+type = "led"
+pos = [-176, 240]
+params = { color = "red" }
+
+[[components]]
+id = "btn1"
+type = "button"
+pos = [-104, 344]
+
+[[components]]
+id = "oled1"
+type = "ssd1306"
+pos = [336, 0]
+
+[[components]]
+id = "mpu1"
+type = "mpu6050"
+pos = [520, 0]
+
+[[components]]
+id = "joker1"
+type = "joker-i2c"
+pos = [648, 0]
+params = { address = 80, registers = [{ reg = 0, value = 42, mode = "fixed" }, { reg = 32, value = 128, mode = "slider" }] }
+
+[[components]]
+id = "tft1"
+type = "ili9341"
+pos = [336, 176]
+
+[[components]]
+id = "servo1"
+type = "servo"
+pos = [632, 176]
+
+[[components]]
+id = "buzz1"
+type = "buzzer"
+pos = [632, 288]
+
+[[components]]
+id = "rgb1"
+type = "led-rgb"
+pos = [632, 376]
+
+[[components]]
+id = "strip1"
+type = "ws2812"
+pos = [336, 608]
+params = { count = 8, order = "grb" }
+
+[[wires]]
+from = "pot1.VCC"
+to = "board.CN6:4"
+
+[[wires]]
+from = "pot1.GND"
+to = "board.CN6:7"
+
+[[wires]]
+from = "pot1.W"
+to = "board.CN8:1"
+
+[[wires]]
+from = "led1.A"
+to = "board.CN8:2"
+
+[[wires]]
+from = "led1.K"
+to = "board.CN6:7"
+
+[[wires]]
+from = "btn1.1"
+to = "board.CN8:3"
+
+[[wires]]
+from = "btn1.2"
+to = "board.CN6:7"
+
+[[wires]]
+from = "oled1.VCC"
+to = "board.CN6:4"
+
+[[wires]]
+from = "oled1.GND"
+to = "board.CN5:7"
+
+[[wires]]
+from = "oled1.SCL"
+to = "board.CN5:10"
+
+[[wires]]
+from = "oled1.SDA"
+to = "board.CN5:9"
+
+[[wires]]
+from = "mpu1.VCC"
+to = "board.CN6:4"
+
+[[wires]]
+from = "mpu1.GND"
+to = "board.CN5:7"
+
+[[wires]]
+from = "mpu1.SCL"
+to = "board.CN5:10"
+
+[[wires]]
+from = "mpu1.SDA"
+to = "board.CN5:9"
+
+[[wires]]
+from = "joker1.VCC"
+to = "board.CN6:4"
+
+[[wires]]
+from = "joker1.GND"
+to = "board.CN5:7"
+
+[[wires]]
+from = "joker1.SCL"
+to = "board.CN5:10"
+
+[[wires]]
+from = "joker1.SDA"
+to = "board.CN5:9"
+
+[[wires]]
+from = "tft1.VCC"
+to = "board.CN6:4"
+
+[[wires]]
+from = "tft1.GND"
+to = "board.CN6:6"
+
+[[wires]]
+from = "tft1.LED"
+to = "board.CN6:4"
+
+[[wires]]
+from = "tft1.SCK"
+to = "board.CN9:4"
+
+[[wires]]
+from = "tft1.SDO"
+to = "board.CN9:6"
+
+[[wires]]
+from = "tft1.SDI"
+to = "board.CN9:5"
+
+[[wires]]
+from = "tft1.CS"
+to = "board.CN5:1"
+
+[[wires]]
+from = "tft1.DC"
+to = "board.CN5:2"
+
+[[wires]]
+from = "tft1.RST"
+to = "board.CN9:3"
+
+[[wires]]
+from = "servo1.VCC"
+to = "board.CN6:5"
+
+[[wires]]
+from = "servo1.GND"
+to = "board.CN6:6"
+
+[[wires]]
+from = "servo1.SIG"
+to = "board.CN5:3"
+
+[[wires]]
+from = "buzz1.+"
+to = "board.CN9:7"
+
+[[wires]]
+from = "buzz1.-"
+to = "board.CN5:7"
+
+[[wires]]
+from = "rgb1.R"
+to = "board.CN5:5"
+
+[[wires]]
+from = "rgb1.G"
+to = "board.CN5:4"
+
+[[wires]]
+from = "rgb1.B"
+to = "board.CN8:4"
+
+[[wires]]
+from = "rgb1.COM"
+to = "board.CN5:7"
+
+[[wires]]
+from = "strip1.5V"
+to = "board.CN6:5"
+
+[[wires]]
+from = "strip1.GND"
+to = "board.CN6:6"
+
+[[wires]]
+from = "strip1.DIN"
+to = "board.CN9:8"

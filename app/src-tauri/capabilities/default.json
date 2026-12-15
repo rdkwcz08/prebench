@@ -23,6 +23,8 @@
     "allow-component-control",
     "allow-uart-send",
     "allow-export-serial",
+    "allow-export-wiring",
+    "allow-export-image",
     "allow-open-in-editor",
     "allow-start-debug",
     "allow-save-bench",

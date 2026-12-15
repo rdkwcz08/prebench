@@ -92,7 +92,7 @@
           <select
             aria-label={name}
             value={String(v)}
-            onkeydown={(e) => e.stopPropagation()}
+            onkeydown={(e) => !(e.metaKey || e.ctrlKey) && e.stopPropagation()}
             onchange={(e) => {
               const raw = e.currentTarget.value;
               const match = (col.values ?? []).find((x) => String(x) === raw);

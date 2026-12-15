@@ -2,7 +2,7 @@
   app/ui/lib/AddComponentMenu.svelte — « Ajouter un composant » (barre d'outils, maquette) :
   menu flottant (charte 5) qui liste le catalogue (composants du projet, puis fournis).
   Le composant est posé au centre de la vue, aimanté, et la paillasse passe en Édition.
-  La palette Cmd/Ctrl+K arrive en phase 3.
+  La palette Cmd/Ctrl+K (CommandPalette.svelte) propose les mêmes ajouts.
 -->
 <script lang="ts">
   import { bench } from './bench.svelte';

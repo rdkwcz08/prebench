@@ -37,13 +37,20 @@ pub struct DebugRequirements {
 
 /// Fenêtre native « Enregistrer sous » (NSSavePanel sous macOS,
 /// IFileSaveDialog sous Windows, portail XDG ou GTK sous Linux), ouverte dans
-/// `dir` avec le nom `name` proposé. None : l'utilisateur a annulé.
+/// `dir` avec le nom `name` proposé, filtre `(libellé, extensions)`. None :
+/// l'utilisateur a annulé.
 pub async fn ask_save_path<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     title: &str,
     dir: &std::path::Path,
     name: &str,
+    filter: (&str, &[&str]),
 ) -> Option<std::path::PathBuf> {
+    // Version de diagnostic : export écrit sans dialogue (src/diag.rs).
+    #[cfg(feature = "diag")]
+    if let Some(dir) = crate::diag::export_dir() {
+        return Some(dir.join(name));
+    }
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -51,7 +58,7 @@ pub async fn ask_save_path<R: tauri::Runtime>(
         .set_title(title)
         .set_directory(dir)
         .set_file_name(name)
-        .add_filter("Texte", &["txt"])
+        .add_filter(filter.0, filter.1)
         .set_can_create_directories(true)
         .save_file(move |path| {
             let _ = tx.send(path);

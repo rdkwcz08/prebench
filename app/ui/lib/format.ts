@@ -51,3 +51,13 @@ export function parseInteger(text: string, asHex: boolean): number {
 export function millis(ms: number): string {
   return `${fr(ms, 3)} ms`;
 }
+
+/**
+ * Taille d'une mémoire de microcontrôleur, en multiples de 1 024 comme
+ * l'éditeur de liens : « 2 152 o », « 18,6 Ko », « 512 Ko », « 1 Mo ».
+ */
+export function memorySize(bytes: number): string {
+  if (bytes >= 1 << 20) return `${fr(bytes / (1 << 20), 1)} Mo`;
+  if (bytes >= 1 << 10) return `${fr(bytes / (1 << 10), 1)} Ko`;
+  return `${fr(bytes)} o`;
+}

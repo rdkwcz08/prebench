@@ -37,8 +37,10 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const WATCH_QUEUE: usize = 256;
 /// Sources modifiées retenues par rafale.
 const MAX_FILES: usize = 256;
-/// Dates de modification connues des fichiers surveillés (règle 16.2.11).
+/// Empreintes connues des fichiers surveillés (règle 16.2.11).
 const MAX_KNOWN: usize = 20_000;
+/// Taille au-delà de laquelle le contenu n'entre pas dans l'empreinte.
+const HASH_MAX_BYTES: u64 = 64 * 1024;
 
 /// Extensions des sources du firmware.
 const SOURCE_EXT: &[&str] = &[
@@ -188,6 +190,15 @@ where
 {
     // macOS signale les chemins canoniques (/private/var… pour /var…).
     let canonical = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    // Empreintes (dates, tailles, contenus) relevées AVANT d'enregistrer la surveillance :
+    // une sauvegarde faite juste après start() est comparée à la date
+    // d'origine et lance bien un build. Relevées après (tâche de fond, avant
+    // le 19 novembre 2026), elles pouvaient déjà contenir la nouvelle date :
+    // la sauvegarde passait pour un événement sans écriture et était ignorée
+    // (test debug_session_save_builds_without_reload, instable sous Linux).
+    // Une écriture entre ce relevé et watch() n'est pas vue : elle précède
+    // l'ouverture du projet. Quelques dizaines de ms pour un projet CubeMX.
+    let mut known = scan_known(&canonical);
     let (tx, mut rx) = mpsc::channel::<(Change, PathBuf)>(WATCH_QUEUE);
     let overflow = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&overflow);
@@ -213,10 +224,6 @@ where
 
     let project = dir.clone();
     let task = tauri::async_runtime::spawn(async move {
-        let root = canonical.clone();
-        let mut known = tauri::async_runtime::spawn_blocking(move || scan_known(&root))
-            .await
-            .unwrap_or_default();
         while let Some(first) = rx.recv().await {
             let mut changes = Changes::default();
             changes.add(first);
@@ -248,16 +255,44 @@ where
     })
 }
 
-fn mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+/// Empreinte d'un fichier ou d'un dossier surveillé : date de modification,
+/// taille et, pour un fichier d'au plus HASH_MAX_BYTES, contenu haché. La date
+/// seule ne suffit pas : sous Windows, elle avance par pas d'environ 15,6 ms
+/// (2 s sur FAT), et deux écritures rapprochées pouvaient recevoir la même
+/// date ; la seconde, une vraie sauvegarde, était alors ignorée. Un événement
+/// sans écriture (attribut étendu, ouverture) garde la même empreinte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    content: Option<u64>,
 }
 
-/// Ne garde que les sources, prebench.toml et modèles dont la date de
-/// modification a changé (un dossier de composant créé ou supprimé change de
-/// date, ou disparaît).
-fn keep_modified(changes: &mut Changes, known: &mut HashMap<PathBuf, Option<SystemTime>>) {
+/// None : chemin disparu.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let content = (meta.is_file() && meta.len() <= HASH_MAX_BYTES)
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+        .map(|bytes| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            bytes.hash(&mut h);
+            h.finish()
+        });
+    Some(Stamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        content,
+    })
+}
+
+/// Ne garde que les sources, prebench.toml et modèles dont l'empreinte a
+/// changé (un dossier de composant créé ou supprimé change de date, ou
+/// disparaît).
+fn keep_modified(changes: &mut Changes, known: &mut HashMap<PathBuf, Option<Stamp>>) {
     let mut modified = |f: &PathBuf| {
-        let now = mtime(f);
+        let now = stamp(f);
         let changed = known.get(f) != Some(&now);
         if known.len() < MAX_KNOWN || known.contains_key(f) {
             known.insert(f.clone(), now);
@@ -281,9 +316,10 @@ fn keep_modified(changes: &mut Changes, known: &mut HashMap<PathBuf, Option<Syst
         .collect();
 }
 
-/// Dates de modification, à l'ouverture, des fichiers et dossiers dont la
-/// modification lance un build ou relance la simulation.
-fn scan_known(root: &Path) -> HashMap<PathBuf, Option<SystemTime>> {
+/// Empreintes, à l'ouverture, des fichiers et dossiers dont la modification
+/// lance un build ou relance la simulation (projet CubeMX avec Drivers/ :
+/// environ 90 fichiers, 1,3 Mo lus).
+fn scan_known(root: &Path) -> HashMap<PathBuf, Option<Stamp>> {
     let mut known = HashMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -307,7 +343,7 @@ fn scan_known(root: &Path) -> HashMap<PathBuf, Option<SystemTime>> {
                 classify(root, &path),
                 Some(Change::Firmware | Change::Model(_) | Change::Project)
             ) {
-                known.insert(path.clone(), mtime(&path));
+                known.insert(path.clone(), stamp(&path));
             }
         }
     }
@@ -351,6 +387,76 @@ mod tests {
         assert_eq!(c("README.md"), None);
         assert_eq!(c("sub/prebench.toml"), None);
         assert_eq!(classify(root, Path::new("/other/main.c")), None);
+    }
+
+    /// Sauvegarde juste après le démarrage de la surveillance : vue comme une
+    /// modification (dates relevées avant watch()). Le relevé en tâche de fond
+    /// pouvait la manquer (course, test de débogage instable sous Linux).
+    /// Répété pour qu'une course réapparue ait toutes les chances d'être vue.
+    #[test]
+    fn save_right_after_start_is_seen() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app simulée");
+        for round in 0..5 {
+            let root = std::env::temp_dir()
+                .join(format!("pb-session-start-{}-{round}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("Core/Src")).expect("dossier");
+            let main_c = root.join("Core/Src/main.c");
+            std::fs::write(&main_c, "int main(void) { return 0; }\n").expect("source");
+            let (tx, rx) = std::sync::mpsc::channel::<Changes>();
+            let tx = std::sync::Mutex::new(tx);
+            let session = tauri::async_runtime::block_on(async {
+                start(app.handle().clone(), root.clone(), move |_, _, changes| {
+                    let _ = tx.lock().map(|t| t.send(changes));
+                    async {}
+                })
+            })
+            .expect("surveillance");
+            std::fs::write(&main_c, "int main(void) { return 1; }\n").expect("sauvegarde");
+            let changes = rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("sauvegarde manquée (tour {round})"));
+            assert!(changes.firmware, "tour {round} : {changes:?}");
+            drop(session);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Deux écritures avec la même date (pas de 15,6 ms de Windows, 2 s sur
+    /// FAT) : la seconde est vue si la taille ou le contenu change ; un
+    /// événement sans écriture ne l'est pas.
+    #[test]
+    fn save_with_same_mtime_is_seen() {
+        let root = std::env::temp_dir().join(format!("pb-session-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Core/Src")).expect("dossier");
+        let main_c = root.join("Core/Src/main.c");
+        let same_date = SystemTime::now() - Duration::from_secs(60);
+        let write_at = |text: &str| {
+            std::fs::write(&main_c, text).expect("source");
+            std::fs::File::options()
+                .write(true)
+                .open(&main_c)
+                .and_then(|f| f.set_modified(same_date))
+                .expect("date");
+        };
+        write_at("int main(void) { return 0; }\n");
+        let mut known = scan_known(&root);
+        let saved = |known: &mut HashMap<PathBuf, Option<Stamp>>| {
+            let mut c = Changes::default();
+            c.add((Change::Firmware, main_c.clone()));
+            keep_modified(&mut c, known);
+            c.firmware
+        };
+        assert!(!saved(&mut known), "rien d'écrit : ignoré");
+        write_at("int main(void) { return 1; }\n");
+        assert!(saved(&mut known), "même date, même taille, autre contenu");
+        write_at("int main(void) { return 10; }\n");
+        assert!(saved(&mut known), "même date, autre taille");
+        assert!(!saved(&mut known), "événement suivant sans écriture");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Événement sans écriture (attribut étendu, par exemple) sur prebench.toml

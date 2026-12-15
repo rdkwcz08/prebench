@@ -225,7 +225,10 @@
         disabled={off}
         aria-label="Texte à envoyer"
         spellcheck="false"
-        onkeydown={(e) => e.stopPropagation()}
+        onkeydown={(e) => {
+          // Touches gardées par le champ ; Cmd/Ctrl+K (palette) remonte à la fenêtre.
+          if (!(e.metaKey || e.ctrlKey)) e.stopPropagation();
+        }}
       />
       <select
         class="ending"

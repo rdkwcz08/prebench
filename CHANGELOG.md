@@ -6,6 +6,29 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Ver
 
 ## [Non publié]
 
+## [0.3.0] - 2026-12-15
+
+**Aperçu technique** : les dix composants du catalogue initial fonctionnent ensemble, jauge mémoire de la vraie cible, palette de commandes et exports (liste de câblage, image de la paillasse).
+
+### Ajouté
+
+- Nucleo-F401RE : bus SPI3 sur D3, D5, D4 et sorties PWM supplémentaires (D12, D11, A3 sur TIM3 ; D10 sur TIM4), comme sur la vraie carte.
+- Paillasse d'exemple `tests/catalogue` : les dix composants du catalogue initial (LED, LED RGB, bouton, potentiomètre, buzzer, servomoteur, OLED, MPU6050, TFT, ruban WS2812, joker I2C) actifs ensemble sur une Nucleo-F401RE.
+- Jauge RAM et flash de la vraie cible pour un projet STM32CubeMX : le projet est compilé pour la puce en arrière-plan, avec la chaîne ARM officielle si elle est installée ; sans elle, la commande d'installation est indiquée et la simulation fonctionne.
+- Export de la liste de câblage et de la nomenclature (menu du projet ou palette) : un fichier Markdown pour monter la vraie carte un composant à la fois, « OLED SDA → D14 / PB9 », avec les quantités et les caractéristiques utiles à l'achat (couleur, résolution, adresse I2C, nombre de LED).
+- Export de la paillasse en image, SVG ou PNG (menu du projet ou palette) : carte, composants, fils, noms affichés et notes tels qu'affichés, en thème clair pour l'impression.
+- Palette de commandes `Cmd/Ctrl+K` : ajouter un composant, démarrer, mettre en pause, réinitialiser, changer de mode, de vue, d'onglet ou de thème, ouvrir un projet, au clavier et sans accents. Seules les commandes possibles à cet instant sont proposées.
+
+### Corrigé
+
+- Une sauvegarde faite juste après l'ouverture d'un projet pouvait ne lancer aucun build.
+- Sous Windows, une sauvegarde faite très peu de temps après la précédente pouvait être ignorée (même date de modification) : Prebench compare aussi la taille et le contenu des fichiers.
+- Un échec d'export (sortie série, liste de câblage, image) s'affiche dans une bannière avec sa cause, plus seulement dans le Journal.
+
+### Sécurité
+
+- Dépendances `serde_json` et `url` mises à jour.
+
 ## [0.2.5] - 2026-11-17
 
 **Aperçu technique** : bus SPI, écran TFT ILI9341, ruban de LED WS2812, et une interface qui ne redessine la fenêtre qu'une fois par image.

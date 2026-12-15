@@ -97,7 +97,9 @@ impl Recorder {
 /// Simulation d'un test, arrêtée à la fin du test même s'il échoue : sans
 /// cela, un firmware suspendu par le garde-fou resterait figé (état T) après
 /// la fin du binaire de test.
-struct Sim(SimHandle);
+/// Le second champ garde l'accès au processeur (crate::test_cpu) jusqu'à
+/// l'arrêt du firmware : les champs sont libérés après `drop`.
+struct Sim(SimHandle, #[allow(dead_code)] crate::test_cpu::Guard);
 
 impl std::ops::Deref for Sim {
     type Target = SimHandle;
@@ -165,6 +167,20 @@ fn start_project_full(
     debug: Option<DebugConfig>,
     fps: Option<u64>,
 ) -> (tauri::App<tauri::test::MockRuntime>, Sim, Recorder, PathBuf) {
+    let shared = crate::test_cpu::shared();
+    start_project_guarded(root, dir, build_dir, debug, fps, shared)
+}
+
+/// Comme start_project_full, avec l'accès au processeur déjà obtenu (partagé
+/// ou exclusif), gardé du build jusqu'à l'arrêt de la simulation.
+fn start_project_guarded(
+    root: &Path,
+    dir: &Path,
+    build_dir: &Path,
+    debug: Option<DebugConfig>,
+    fps: Option<u64>,
+    cpu: crate::test_cpu::Guard,
+) -> (tauri::App<tauri::test::MockRuntime>, Sim, Recorder, PathBuf) {
     let app = mock_builder()
         .build(mock_context(noop_assets()))
         .expect("app simulée");
@@ -224,7 +240,7 @@ fn start_project_full(
     );
     (
         app,
-        Sim(handle),
+        Sim(handle, cpu),
         Recorder {
             rx,
             t0: Instant::now(),
@@ -861,6 +877,183 @@ fn ws2812_chase_through_dma() {
     let _ = sim.tx.try_send(SimMsg::Stop);
 }
 
+/// Identifiants des écrans d'un message « displays », sans décoder les pixels.
+fn display_ids(msg: &[u8]) -> Vec<String> {
+    let u16_at = |o: usize| u16::from_le_bytes([msg[o], msg[o + 1]]);
+    let mut ids = Vec::new();
+    let mut o = 2;
+    for _ in 0..u16_at(0) {
+        let id_len = u16_at(o) as usize;
+        ids.push(String::from_utf8_lossy(&msg[o + 2..o + 2 + id_len]).into_owned());
+        o += 2 + id_len;
+        let len = u32::from_le_bytes([msg[o + 14], msg[o + 15], msg[o + 16], msg[o + 17]]) as usize;
+        o += 18 + len;
+    }
+    ids
+}
+
+/// Phase 3, étape 12 (critère de passage) : tests/catalogue, les dix
+/// composants du catalogue initial (section 8.4) actifs ensemble sur une
+/// Nucleo. Identifiants lus (MPU6050, joker I2C, TFT sur SPI3), images des
+/// deux écrans, état de chaque modèle, fonctions des broches (LED RGB en PWM à
+/// 1 kHz, intensité donnée par le curseur du joker ; servomoteur sur TIM4) ;
+/// un appui sur le bouton change de mode (LED RGB, ruban) et fait biper le
+/// buzzer à la hauteur réglée par le potentiomètre, qui commande aussi le
+/// servomoteur. Aucun avertissement ni budget dépassé.
+#[test]
+fn catalogue_ten_components() {
+    use std::cell::RefCell;
+    let dir = repo_root().join("tests").join("catalogue");
+    let (_app, sim, rec) = start_project(&dir);
+    let out = RefCell::new(String::new());
+    let problems = RefCell::new(Vec::<String>::new());
+    let screens = RefCell::new(std::collections::BTreeSet::<String>::new());
+    let observe = |name: &str, v: &Value| match name {
+        "sim:uart" if v["id"] == 2 => {
+            if let Some(a) = v["data"].as_array() {
+                out.borrow_mut()
+                    .extend(a.iter().filter_map(|b| b.as_u64().map(|x| x as u8 as char)));
+            }
+        }
+        "sim:test-displays" => {
+            let msg: Vec<u8> = serde_json::from_value(v.clone()).expect("octets");
+            screens.borrow_mut().extend(display_ids(&msg));
+        }
+        "sim:warn" => problems.borrow_mut().push(v["text"].to_string()),
+        "sim:log" if v["text"].as_str().is_some_and(|t| t.contains("budget")) => {
+            problems.borrow_mut().push(v["text"].to_string())
+        }
+        _ => {}
+    };
+    let send = |component: &str, control: &str, value: &str| {
+        sim.tx
+            .try_send(SimMsg::Control {
+                component: component.into(),
+                control: control.into(),
+                value_json: value.into(),
+            })
+            .expect("commande vers l'acteur");
+    };
+
+    // Intensité de la LED RGB : curseur du joker à 128, soit 502 / 1000.
+    let half = |x: &Value| x.as_f64().is_some_and(|d| (0.45..0.55).contains(&d));
+    // Mode 1 : chaque composant s'est manifesté au moins une fois.
+    let mut pending: std::collections::BTreeSet<&str> = [
+        "PA6 à 1 kHz",
+        "PB6 sur TIM4",
+        "PB3 sur SPI3",
+        "led1 allumée",
+        "led1 éteinte",
+        "rgb1 rouge",
+        "servo1",
+        "strip1 rouge",
+        "oled1 allumé",
+        "buzz1 muet",
+    ]
+    .into_iter()
+    .collect();
+    rec.wait(|name, v| {
+        observe(name, v);
+        if name == "sim:pins" {
+            let checks = [
+                ("PA6 à 1 kHz", v["PA6"]["pwm"]["freq_hz"] == 1000),
+                ("PB6 sur TIM4", v["PB6"]["function"] == "pwm:TIM4_CH1"),
+                ("PB3 sur SPI3", v["PB3"]["function"] == "spi3:SCK"),
+            ];
+            for (label, ok) in checks {
+                if ok {
+                    pending.remove(label);
+                }
+            }
+        }
+        if name == "sim:states" {
+            let checks = [
+                (
+                    "led1 allumée",
+                    v["led1"]["brightness"].as_f64().is_some_and(|b| b > 0.0),
+                ),
+                (
+                    "led1 éteinte",
+                    v["led1"]["brightness"].as_f64() == Some(0.0),
+                ),
+                (
+                    "rgb1 rouge",
+                    half(&v["rgb1"]["r"]) && v["rgb1"]["g"] == 0 && v["rgb1"]["b"] == 0,
+                ),
+                ("servo1", v["servo1"]["status"] == "ok"),
+                (
+                    "strip1 rouge",
+                    v["strip1"]["colors"]
+                        .as_array()
+                        .is_some_and(|c| c.len() == 8 && c.contains(&Value::from(0x40_0000))),
+                ),
+                ("oled1 allumé", v["oled1"]["lit"] == true),
+                ("buzz1 muet", v["buzz1"]["sounding"] == false),
+            ];
+            for (label, ok) in checks {
+                if ok {
+                    pending.remove(label);
+                }
+            }
+        }
+        let text = out.borrow();
+        pending.is_empty()
+            && text.contains("ax:")
+            && screens.borrow().contains("oled1")
+            && screens.borrow().contains("tft1")
+    });
+    {
+        let text = out.borrow();
+        for expected in [
+            "mpu:0x68",
+            "joker:42\r",
+            "oled:pret",
+            "tft:0x9341",
+            "joker:128,mode:1",
+        ] {
+            assert!(text.contains(expected), "« {expected} » absent : {text}");
+        }
+    }
+
+    // Potentiomètre en butée : servo à 180°, bip à 2000 Hz au prochain appui.
+    send("pot1", "position", "1");
+    rec.wait(|name, v| {
+        observe(name, v);
+        name == "sim:states"
+            && v["servo1"]["angle"]
+                .as_f64()
+                .is_some_and(|a| (a - 180.0).abs() <= 1.0)
+    });
+    out.borrow_mut().clear();
+    send("btn1", "press", "true");
+    let mut beep = false;
+    let mut green = false;
+    rec.wait(|name, v| {
+        observe(name, v);
+        if name == "sim:states" {
+            beep |= v["buzz1"]["sounding"] == true && v["buzz1"]["freq_hz"] == 2000;
+            green |= v["rgb1"]["r"] == 0 && half(&v["rgb1"]["g"]) && v["rgb1"]["b"] == 0;
+        }
+        beep && green && out.borrow().contains("mode:2,bip:2000")
+    });
+    send("btn1", "press", "false");
+    // Fin du bip (150 ms) et ruban passé au vert.
+    let mut silent = false;
+    let mut strip_green = false;
+    rec.wait(|name, v| {
+        observe(name, v);
+        if name == "sim:states" {
+            silent |= v["buzz1"]["sounding"] == false;
+            strip_green |= v["strip1"]["colors"]
+                .as_array()
+                .is_some_and(|c| c.contains(&Value::from(0x00_4000)));
+        }
+        silent && strip_green
+    });
+    assert!(problems.borrow().is_empty(), "{:#?}", problems.borrow());
+    let _ = sim.tx.try_send(SimMsg::Stop);
+}
+
 /// Exactitude des délais (section 5.5), firmware lancé comme dans l'app, en
 /// priorité basse : 100 HAL_Delay(10) durent environ 1 s. Sur macOS, la QoS
 /// « utility » regroupait les minuteries (≈ 3,4 s) ; libvmcu dort désormais
@@ -872,7 +1065,15 @@ fn ws2812_chase_through_dma() {
 #[test]
 fn delay_accuracy_at_low_priority() {
     let dir = repo_root().join("tests").join("delay-accuracy");
-    let (_app, sim, rec) = start_project(&dir);
+    let exclusive = crate::test_cpu::exclusive();
+    let (_app, sim, rec, _) = start_project_guarded(
+        &repo_root(),
+        &dir,
+        &test_build_dir(&dir),
+        None,
+        None,
+        exclusive,
+    );
     let mut out = String::new();
     rec.wait(|name, v| {
         if name == "sim:uart" && v["id"] == 2 {

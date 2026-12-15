@@ -19,6 +19,7 @@
 -->
 <script lang="ts">
   import { bench } from './bench.svelte';
+  import { base64Utf8, benchSvg, svgToPng } from './benchImage';
   import Board from './Board.svelte';
   import { frequency, percent, volts } from './format';
   import ComponentHost from './ComponentHost.svelte';
@@ -49,6 +50,7 @@
   const CAPTION = 32;
 
   let viewport: HTMLElement | undefined = $state();
+  let world: HTMLElement | undefined = $state();
   let pan = $state<Point>([0, 0]);
   let zoom = $state(1);
   let spaceDown = $state(false);
@@ -285,6 +287,33 @@
     return [x0, y0, x1, y1];
   }
 
+  /**
+   * Paillasse en image (benchImage.ts) : carte, composants, fils et notes tels
+   * qu'affichés, en thème clair, avec une marge de 24 unités ; SVG, ou PNG à
+   * deux pixels par unité. « Enregistrer sous » ouvert par le cœur.
+   */
+  export async function exportImage(kind: 'svg' | 'png'): Promise<void> {
+    const content = contentBox();
+    if (world === undefined || content === null) return;
+    let [x0, y0, x1, y1] = content;
+    const origin = world.getBoundingClientRect();
+    for (const el of world.querySelectorAll('.note')) {
+      const r = el.getBoundingClientRect();
+      x0 = Math.min(x0, (r.left - origin.left) / zoom);
+      y0 = Math.min(y0, (r.top - origin.top) / zoom);
+      x1 = Math.max(x1, (r.right - origin.left) / zoom);
+      y1 = Math.max(y1, (r.bottom - origin.top) / zoom);
+    }
+    const box = { x: x0 - GRID, y: y0 - GRID, w: x1 - x0 + 2 * GRID, h: y1 - y0 + 2 * GRID };
+    try {
+      const svg = benchSvg(world, zoom, box);
+      const data = kind === 'svg' ? base64Utf8(svg) : await svgToPng(svg, box);
+      await bench.exportImage(kind, data);
+    } catch (e) {
+      bench.exportFailed("l'image de la paillasse", e);
+    }
+  }
+
   /** Ajuste la vue à la carte et aux composants, avec une marge (au plus 100 %… 150 %). */
   export function fit(): void {
     const r = viewport?.getBoundingClientRect();
@@ -443,7 +472,7 @@
     <span class="mode-label" aria-hidden="true">Édition</span>
   {/if}
   {#if project}
-    <div class="world" style:transform="translate({pan[0]}px, {pan[1]}px) scale({zoom})">
+    <div class="world" bind:this={world} style:transform="translate({pan[0]}px, {pan[1]}px) scale({zoom})">
       <Board name={project.board_name} mcu={project.mcu} layout={project.layout} {pads} />
 
       <svg class="layer wires" aria-label="Fils">

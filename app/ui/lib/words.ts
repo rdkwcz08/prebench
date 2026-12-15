@@ -1,0 +1,27 @@
+// app/ui/lib/words.ts — Valeurs en français (paramètres enum, statut d'un modèle),
+// partagées par l'inspecteur et l'export de la liste de câblage.
+
+export const VALUE_WORD: Record<string, string> = {
+  red: 'Rouge',
+  green: 'Vert',
+  blue: 'Bleu',
+  yellow: 'Jaune',
+  orange: 'Orange',
+  white: 'Blanc',
+  'yellow-blue': 'Jaune et bleu',
+  black: 'Noir',
+  cathode: 'Cathode commune',
+  anode: 'Anode commune',
+  passive: 'Passif',
+  active: 'Actif',
+  ok: 'Dans la plage',
+  'out-of-range': 'Hors plage',
+  'no-signal': 'Sans signal PWM',
+  unpowered: 'Non alimenté',
+  fixed: 'Valeur fixe',
+  slider: 'Curseur',
+  bgr: 'BGR (le plus courant)',
+  rgb: 'RGB',
+  grb: 'GRB (WS2812)',
+  grbw: 'GRBW (SK6812)',
+};

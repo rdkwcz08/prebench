@@ -364,3 +364,75 @@ pub fn thread_cpu_ns() -> u64 {
         .saturating_mul(1_000_000_000)
         .saturating_add(u64::try_from(ts.tv_nsec).unwrap_or(0))
 }
+
+/// Chaîne ARM officielle (gcc-arm-embedded) pour la jauge mémoire (section
+/// 14, étape 11). La formule Homebrew arm-none-eabi-gcc est construite sans
+/// newlib (--without-headers) : elle ne lie pas un projet CubeMX.
+#[cfg(target_os = "macos")]
+pub const ARM_TOOLCHAIN_INSTALL: &str = "brew install --cask gcc-arm-embedded";
+#[cfg(target_os = "macos")]
+pub const ARM_TOOLCHAIN_SIZE: &str = "environ 1 Go";
+#[cfg(not(target_os = "macos"))]
+pub const ARM_TOOLCHAIN_INSTALL: &str =
+    "sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi";
+#[cfg(not(target_os = "macos"))]
+pub const ARM_TOOLCHAIN_SIZE: &str = "taille selon la distribution";
+
+/// Dossiers où chercher arm-none-eabi-gcc après le PATH : le cask installe
+/// la chaîne dans /Applications/ArmGNUToolchain/<version>/arm-none-eabi/bin
+/// (lien dans /opt/homebrew/bin, déjà dans standard_tool_dirs).
+pub fn arm_toolchain_dirs() -> Vec<PathBuf> {
+    let mut dirs = super::toolchain::versioned_dirs(
+        std::path::Path::new("/Applications/ArmGNUToolchain"),
+        &["arm-none-eabi", "bin"],
+    );
+    dirs.extend(standard_tool_dirs());
+    dirs
+}
+
+/// Outil de build en arrière-plan (jauge mémoire) : priorité basse, héritée
+/// par make et le compilateur, et groupe de processus propre pour tout tuer
+/// d'un coup (`BackgroundGuard`).
+pub fn background_tool_command(program: &std::path::Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.process_group(0);
+    // SAFETY : setpriority est sûr entre fork et exec (appel système simple,
+    // sans allocation) ; un échec laisse la priorité normale.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            Ok(())
+        });
+    }
+    cmd
+}
+
+/// Arbre de processus d'un build en arrière-plan : tué à la destruction du
+/// garde (annulation), sauf après `disarm` (fin normale).
+pub struct BackgroundGuard {
+    pgid: Option<libc::pid_t>,
+}
+
+impl BackgroundGuard {
+    /// Le processus s'est terminé seul : rien à tuer.
+    pub fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+impl Drop for BackgroundGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.pgid {
+            // SAFETY : signal au groupe créé par process_group(0) ; son meneur
+            // n'a pas encore été attendu, l'identifiant n'a pas pu être réutilisé.
+            unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Garde de l'arbre de processus d'un outil lancé par `background_tool_command`.
+pub fn after_background_spawn(child: &tokio::process::Child) -> BackgroundGuard {
+    BackgroundGuard {
+        pgid: child.id().and_then(|id| libc::pid_t::try_from(id).ok()),
+    }
+}

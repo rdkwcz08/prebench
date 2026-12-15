@@ -4,7 +4,11 @@
 
 Prebench est une application de bureau, locale et hors ligne. Elle simule une carte de développement et les composants câblés dessus (LED, boutons, potentiomètres, écrans I2C/SPI…) sur une paillasse virtuelle. Tu gardes ton éditeur habituel : Prebench surveille le dossier du projet, recompile le firmware pour ton ordinateur à chaque sauvegarde et le relance aussitôt.
 
-> **État : aperçu technique (0.x).** La version 0.2.0 simule un projet STM32 HAL sur Nucleo-F401RE : GPIO et interruptions, UART, PWM des timers et ADC. I2C, SPI, écrans et ESP32 arrivent ensuite (feuille de route : `docs/cahier-des-charges.md`, section 14).
+> **État : aperçu technique (0.x).** La version 0.3.0 simule un projet STM32 HAL sur Nucleo-F401RE, bus I2C et SPI et écrans compris, avec les dix composants du catalogue initial. ESP32 et Arduino arrivent ensuite (feuille de route : `docs/cahier-des-charges.md`, section 14).
+
+![Paillasse tests/catalogue : une Nucleo-F401RE et les dix composants du catalogue, câblés et en simulation](docs/images/paillasse-catalogue.png)
+
+*`tests/catalogue` : les dix composants du catalogue initial câblés sur une Nucleo-F401RE, en simulation (image exportée par Prebench).*
 
 ## Principe
 
@@ -85,16 +89,27 @@ Au démarrage, Prebench vérifie ces prérequis : s'il en manque un, un bandeau 
 
 Le firmware est compilé dans le cache de Prebench, jamais dans le dossier du projet : `~/Library/Caches/dev.prebench.app/builds` (macOS), `%LOCALAPPDATA%\dev.prebench.app\builds` (Windows). Une erreur de compilation garde ce build, pour que la correction recompile seulement le fichier modifié. Ce dossier peut être supprimé à tout moment.
 
-## Ce que simule la version 0.2.0
+## Ce que simule Prebench
+
+Prebench simule l'**API** que ton code appelle (le HAL), jamais le cœur du microcontrôleur : ton code C tourne sur l'ordinateur, à sa vitesse, et chaque appel du HAL devient un événement sur la paillasse.
 
 | Domaine | Simulé |
 | --- | --- |
-| HAL STM32 | GPIO et EXTI, `HAL_Delay` / `HAL_GetTick`, UART (bloquante, interruption, DMA), PWM des timers (rapport cyclique et fréquence, déduite de la configuration d'horloge), ADC (résolution, alignement, mode scan, interruption) ; le reste compile et avertit « non simulé » |
-| Composants | LED, LED RGB (anode ou cathode commune), bouton, potentiomètre, servomoteur, buzzer (indication visuelle et fréquence ; le son viendra avec l'audio) |
-| Paillasse | Câblage, réseau logique (haut, bas, tiré, flottant, conflit), vérification du câblage, inspecteur (mode, fonction, niveau, période, rapport cyclique, tension et valeur ADC), reset et coupure d'alimentation |
-| Outils | Moniteur série et traceur, débogage dans VS Code, garde-fous CPU et mémoire |
+| Cartes | Nucleo-F401RE (STM32F401RE), connecteurs Arduino ; LD2 et B1 intégrés. ESP32 et Arduino : prochaine phase |
+| HAL STM32 | GPIO et EXTI ; `HAL_Delay` / `HAL_GetTick` ; UART (bloquante, interruption, DMA) ; PWM des timers (fréquence déduite de la configuration d'horloge) ; ADC (résolution, alignement, mode scan, interruption) ; ruban WS2812 par `HAL_TIM_PWM_Start_DMA`. Le reste compile et avertit « non simulé », sans erreur de lien |
+| Bus | I2C maître (`HAL_I2C_Master_*`, `HAL_I2C_Mem_*`, `HAL_I2C_IsDeviceReady`, variantes IT et DMA), routage par adresse, NACK sans composant ; SPI maître (8 et 16 bits, IT et DMA, CS en GPIO), gros transferts par mémoire partagée |
+| Composants | LED, LED RGB, bouton, potentiomètre, buzzer, servomoteur, OLED SSD1306 (I2C, 128×64 et 128×32), MPU6050 (I2C, inclinaison et température réglables), TFT ILI9341 (SPI, 240×320), ruban WS2812, joker I2C (registres fixes ou réglés par curseurs) |
+| Paillasse | Câblage et vérification (adresse I2C en double, CS partagé, broche sans la fonction voulue), réseau logique (haut, bas, tiré, flottant, conflit), inspecteur, panneau environnement, reset et coupure d'alimentation |
+| Outils | Moniteur série et traceur, débogage dans VS Code, palette de commandes (`Cmd/Ctrl+K`), export de la liste de câblage et de la nomenclature, image de la paillasse (SVG, PNG), jauge RAM et flash de la vraie cible (projet CubeMX), garde-fous CPU et mémoire |
 
-Exemples prêts à ouvrir dans `tests/` : `pwm-fade` (fondu de LD2 en PWM, comme dans CubeMX), `pot-servo` (un potentiomètre commande un servomoteur), `uart-echo` (moniteur série et traceur), `cubemx-nucleo-f401re` (projet CubeMX non modifié).
+**Limites assumées** : le simulateur valide la logique, la vraie carte valide le reste.
+
+- Pas de timing au cycle près : ni registres, ni horloge du cœur, ni code LL ou accès direct aux registres (`GPIOA->ODR`). Les délais et la fréquence PWM sont justes à l'échelle de la milliseconde, pas de la nanoseconde.
+- Pas d'analogique réel : une tension est une valeur, pas un circuit (pas de SPICE).
+- Pas encore : Wi-Fi, Bluetooth, audio, plusieurs cartes reliées, mode veille.
+- Le firmware a la mémoire de l'ordinateur : la jauge de la vraie cible indique s'il tiendrait dans la puce.
+
+Exemples prêts à ouvrir dans `tests/` : `catalogue` (les dix composants ensemble), `pwm-fade` (fondu de LD2 en PWM), `pot-servo` (un potentiomètre commande un servomoteur), `uart-echo` (moniteur série et traceur), `oled-hello`, `mpu-tilt`, `tft-demo`, `ws2812-chase`, `cubemx-nucleo-f401re` (projet CubeMX non modifié).
 
 ## Déboguer le firmware
 
@@ -115,7 +130,14 @@ Le firmware est compilé avec les informations de débogage, sans optimisation. 
 
 ### Facultatif
 
-Pour la jauge mémoire de la vraie cible : `arm-none-eabi-gcc` (STM32), toolchain Xtensa d'ESP-IDF (ESP32).
+Jauge mémoire de la vraie cible (projet STM32CubeMX) : la chaîne ARM officielle, environ 1 Go. Sans elle, la simulation fonctionne et la jauge est indisponible.
+
+```sh
+brew install --cask gcc-arm-embedded                    # macOS
+winget install --id Arm.GnuArmEmbeddedToolchain -e      # Windows
+```
+
+La formule Homebrew `arm-none-eabi-gcc` ne convient pas : elle n'a pas de bibliothèque C (newlib) et ne lie pas un projet CubeMX. Prebench compile le projet avec sa propre chaîne CMake (`cmake/gcc-arm-none-eabi.cmake`), en arrière-plan, et lit l'occupation RAM et flash donnée par l'éditeur de liens. ESP32 (toolchain Xtensa d'ESP-IDF) : à l'arrivée d'une carte ESP32.
 
 ## Prérequis développeur (construire Prebench)
 

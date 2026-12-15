@@ -48,9 +48,20 @@ La référence unique du projet est [docs/cahier-des-charges.md](docs/cahier-des
 ## Dépôts et publication (12.5)
 
 - `prebench-dev` (privé) : travail quotidien. `prebench` (public) : un commit « Release vX.Y.Z » par version, publié par `./release.sh vX.Y.Z`.
+- Clone public utilisé par `release.sh` : `../prebench`, dossier voisin du dépôt privé (variable `PREBENCH_PUBLIC_DIR` pour un autre emplacement).
 - Les fichiers internes sont marqués `export-ignore` dans `.gitattributes`. Aucun secret dans le dépôt : clé de l'updater et tokens vont uniquement dans les secrets GitHub.
-- CI privée (`ci.yml`) : Linux à chaque push ; Windows quand le code propre au système change, sur un tag, ou à la demande (`gh workflow run ci.yml --ref main`, exigé par `release.sh` avant une release ; `PREBENCH_SKIP_WINDOWS_CI=1` est un contournement exceptionnel, conditions dans `release.sh`, à signaler dans le compte rendu). Linux exécute aussi `--verifier-installation` sur l'app compilée. Release publique (`release.yml`, exécuté seulement dans `rdkwcz08/prebench`) : macOS arm64 + Windows x64.
+- CI privée (`ci.yml`, quota GitHub Actions presque épuisé) : aucun déclenchement automatique. Pendant le travail, tests en local sur Mac. CI (Linux + Windows) seulement à la demande (`gh workflow run ci.yml --ref main`) : avant une release (exigée par `release.sh` ; `PREBENCH_SKIP_WINDOWS_CI=1` est un contournement exceptionnel, conditions dans `release.sh`, à signaler dans le compte rendu) ou quand le code propre à Windows change. Les autres commits portent `[skip ci]`. Un seul push par étape terminée. Linux exécute aussi `--verifier-installation` sur l'app compilée. Release publique (`release.yml`, exécuté seulement dans `rdkwcz08/prebench`) : macOS arm64 + Windows x64.
 - `./release.sh vX.Y.Z --oui` publie sans la question de confirmation (session non interactive). L'IA ne l'utilise que si l'utilisateur a demandé de publier cette version précise, après un `--dry-run` propre et une CI Windows réussie sur le commit ; elle le signale dans le compte rendu. Sinon, elle lance `--dry-run` et laisse l'utilisateur publier.
+
+## Économie d'usage
+
+- Pendant le travail : tests ciblés (le module ou le shim touché). Suite complète une seule fois, avant le commit.
+- Ne pas relire les gros fichiers ni les journaux (CI, build) en entier : `grep`, `sed -n`, `tail`, filtrer les erreurs.
+- Comptes rendus courts : ce qui a changé, ce que l'utilisateur doit tester, décisions à prendre.
+
+## Commandes du cœur appelées par l'interface
+
+Une nouvelle commande `#[tauri::command]` se déclare à trois endroits, sinon Tauri la refuse dans la vraie app alors que les tests de l'interface passent : `generate_handler!` (`app/src-tauri/src/lib.rs`), `COMMANDS` (`app/src-tauri/build.rs`) et `allow-<commande>` dans `app/src-tauri/capabilities/default.json`. Le test `cargo test --test acl` le vérifie ; l'imitation de Tauri des tests de l'interface applique la même liste.
 
 ## Vérifications locales
 

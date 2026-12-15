@@ -123,8 +123,23 @@ export function demoProject(): Json {
 }
 
 /** Réponses des commandes du cœur. */
+/**
+ * Commandes du cœur accordées à la fenêtre, lues dans la vraie capacité
+ * (capabilities/default.json, « allow-<commande> ») : l'imitation refuse les
+ * autres comme Tauri, une commande oubliée dans la liste fermée échoue ici.
+ */
+export function allowedCommands(): string[] {
+  const cap = JSON.parse(readFileSync(`${repoRoot}app/src-tauri/capabilities/default.json`, 'utf8')) as {
+    permissions: string[];
+  };
+  return cap.permissions
+    .filter((p) => p.startsWith('allow-'))
+    .map((p) => p.slice('allow-'.length).replace(/-/g, '_'));
+}
+
 export function responses(): Record<string, Json> {
   return {
+    __allowed: allowedCommands(),
     default_project: PROJECT_PATH,
     open_project: demoProject(),
     check_prerequisites: {
@@ -164,6 +179,8 @@ export function responses(): Record<string, Json> {
     open_in_editor: null,
     uart_send: null,
     export_serial: '/Users/demo/Documents/Prebench/blinky-stm32-hal/serie.txt',
+    export_wiring: '/Users/demo/Documents/Prebench/blinky-stm32-hal/cablage-blinky-stm32-hal.md',
+    export_image: '/Users/demo/Documents/Prebench/blinky-stm32-hal/paillasse-blinky-stm32-hal.svg',
     preview_states: { LD2: { brightness: 0 }, B1: { pressed: false }, echo: { pings: 0, spiBytes: 0 }, led1: { brightness: 0 } },
     save_bench: { pending: [], checks: [] },
     start_debug: {
@@ -213,6 +230,15 @@ export function installTauriMock(json: string): void {
         return Promise.resolve(a.handler);
       }
       if (cmd === 'plugin:event|unlisten') return Promise.resolve(null);
+      // Liste fermée des commandes (capacité de la fenêtre), comme Tauri.
+      if (!cmd.startsWith('plugin:') && !(data.__allowed as string[]).includes(cmd)) {
+        return Promise.reject(new Error(`Command ${cmd} not allowed by ACL`));
+      }
+      // Échec imité : réponse { __error: "cause" }.
+      const answer = data[cmd] as { __error?: string } | undefined;
+      if (answer !== null && typeof answer === 'object' && typeof answer.__error === 'string') {
+        return Promise.reject(answer.__error);
+      }
       if (cmd === 'display_channel') screens = { id: (args as { channel: { id: number } }).channel.id, index: 0 };
       // Réglages de l'app : conservés d'un chargement de page à l'autre, comme settings.toml.
       if (cmd === 'get_settings' || cmd === 'set_setting') {

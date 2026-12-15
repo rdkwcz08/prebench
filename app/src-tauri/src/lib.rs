@@ -17,6 +17,32 @@ mod install_check;
 mod platform;
 mod project;
 mod session;
+
+/// Tests : accès au processeur. Le test d'exactitude des délais (firmware en
+/// priorité basse) tourne seul ; les simulations et les builds lourds des
+/// autres tests prennent l'accès partagé et restent parallèles entre eux.
+/// Sans cela, le résultat dépendait des tests voisins (meilleure série de
+/// 100 × HAL_Delay(10) de 1 000 à 1 700 ms selon l'ordre de passage).
+#[cfg(test)]
+pub(crate) mod test_cpu {
+    use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+    static CPU: RwLock<()> = RwLock::new(());
+
+    /// Accès gardé, partagé ou exclusif.
+    pub(crate) enum Guard {
+        Shared(#[allow(dead_code)] RwLockReadGuard<'static, ()>),
+        Exclusive(#[allow(dead_code)] RwLockWriteGuard<'static, ()>),
+    }
+
+    pub(crate) fn shared() -> Guard {
+        Guard::Shared(CPU.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn exclusive() -> Guard {
+        Guard::Exclusive(CPU.write().unwrap_or_else(|e| e.into_inner()))
+    }
+}
 mod settings;
 mod update;
 
@@ -46,6 +72,12 @@ pub fn run() {
             let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
             #[cfg(feature = "diag")]
             let builder = builder.initialization_script(diag::PAGE_SCRIPT);
+            #[cfg(feature = "diag")]
+            let builder = if diag::export_dir().is_some() {
+                builder.initialization_script(diag::EXPORT_SCRIPT)
+            } else {
+                builder
+            };
             let window = builder.build()?;
             // Fenêtre réduite : plus d'images envoyées (section 11.3). WKWebView
             // et WebKitGTK passent alors la page à « hidden » (set_ui_visible),
@@ -81,6 +113,8 @@ pub fn run() {
             commands::component_control,
             commands::uart_send,
             commands::export_serial,
+            commands::export_wiring,
+            commands::export_image,
             commands::open_in_editor,
             commands::start_debug,
             commands::save_bench,

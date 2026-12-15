@@ -1,5 +1,7 @@
 # --- Système ---
 .DS_Store
+# Métadonnées macOS écrites sur exFAT/FAT/SMB
+._*
 Thumbs.db
 Desktop.ini
 
@@ -12,6 +14,9 @@ Desktop.ini
 # settings.json) : chemins propres à chaque machine.
 tests/**/.vscode/
 templates/**/.vscode/
+# Exports du moniteur série (« Exporter la sortie… », serie-USART2-AAAAMMJJ-HHMMSS.txt),
+# écrits dans le dossier du projet pendant les essais.
+serie-*.txt
 
 # --- Rust / Tauri ---
 target/

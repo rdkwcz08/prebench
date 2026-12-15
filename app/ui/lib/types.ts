@@ -255,6 +255,27 @@ export interface BuildResultEvent {
   diagnostics: Diagnostic[];
 }
 
+/** Occupation d'une famille de régions mémoire, en octets. */
+export interface MemoryRegion {
+  used: number;
+  size: number;
+}
+
+/**
+ * Jauge mémoire de la vraie cible (« target:memory ») : occupation donnée par
+ * l'éditeur de liens, rapportée à la RAM et à la flash de la carte.
+ */
+export interface TargetMemoryEvent {
+  state: 'building' | 'ok' | 'unavailable' | 'missing' | 'error' | 'cancelled';
+  ram: MemoryRegion | null;
+  flash: MemoryRegion | null;
+  ram_total: number;
+  flash_total: number;
+  message: string | null;
+  install: string | null;
+  install_size: string | null;
+}
+
 /** Fichiers du projet modifiés dans l'éditeur (surveillance du dossier). */
 export interface ProjectChangedEvent {
   firmware: boolean;

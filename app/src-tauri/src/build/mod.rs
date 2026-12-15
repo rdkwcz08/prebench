@@ -14,6 +14,7 @@
 // section 10.2) ; la simulation exécute une copie de l'exécutable (`run_copy`).
 
 pub mod diagnostics;
+pub mod target;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -31,7 +32,7 @@ pub const README_PREREQUISITES: &str =
 /// Longueur maximale du nom lisible d'un dossier de build.
 const MAX_NAME_LEN: usize = 40;
 
-fn is_raw_cubemx(project: &Path) -> bool {
+pub(crate) fn is_raw_cubemx(project: &Path) -> bool {
     if !project.join("Core").join("Src").is_dir() {
         return false;
     }

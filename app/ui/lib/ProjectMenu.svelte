@@ -16,7 +16,14 @@
     open = $bindable(false),
     path = $bindable(''),
     disabled = false,
-  }: { open?: boolean; path?: string; disabled?: boolean } = $props();
+    onexportimage,
+  }: {
+    open?: boolean;
+    path?: string;
+    disabled?: boolean;
+    /** Image de la paillasse (Workbench.exportImage). */
+    onexportimage?: (kind: 'svg' | 'png') => void;
+  } = $props();
 
   let templates = $state<TemplateInfo[]>([]);
   let template = $state('');
@@ -121,6 +128,19 @@
           <Button variant="primary" type="submit" disabled={template === '' || dest === ''}>Créer le projet</Button>
         </div>
       </form>
+      {#if bench.project}
+        <div class="this">
+          <h2>Ce projet</h2>
+          <p class="quiet">Pour monter la vraie carte : fils un composant à la fois et nomenclature, en Markdown ; paillasse en image, en thème clair pour l'impression.</p>
+          <div class="actions">
+            <Button icon="export" onclick={() => ((open = false), void bench.exportWiring())}>Exporter la liste de câblage…</Button>
+          </div>
+          <div class="actions">
+            <Button icon="export" onclick={() => ((open = false), onexportimage?.('svg'))}>Exporter en SVG…</Button>
+            <Button icon="export" onclick={() => ((open = false), onexportimage?.('png'))}>Exporter en PNG…</Button>
+          </div>
+        </div>
+      {/if}
       {#if error}<p class="error" role="alert"><Icon name="error" />{error}</p>{/if}
     </div>
   {/if}
@@ -169,8 +189,20 @@
     gap: 8px;
     padding: 8px 12px 12px;
   }
-  form + form {
+  form + form,
+  .this {
     border-top: 1px solid var(--pb-line);
+  }
+  /* Section « Ce projet » : mêmes marges qu'un formulaire du menu. */
+  .this {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 12px 12px;
+  }
+  .this p {
+    margin: 0;
+    font-size: 12px;
   }
   h2 {
     margin: 0;
@@ -204,6 +236,7 @@
   .actions {
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
   }
   .error {
     display: flex;

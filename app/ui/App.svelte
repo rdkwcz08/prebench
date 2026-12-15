@@ -13,6 +13,8 @@
   import { onMount } from 'svelte';
   import { bench } from './lib/bench.svelte';
   import AddComponentMenu from './lib/AddComponentMenu.svelte';
+  import CommandPalette, { type Command } from './lib/CommandPalette.svelte';
+  import { freeId } from './lib/geometry';
   import Workbench from './lib/Workbench.svelte';
   import BuildPanel from './lib/BuildPanel.svelte';
   import EnvironmentPanel from './lib/EnvironmentPanel.svelte';
@@ -21,6 +23,7 @@
   import PlotPanel from './lib/PlotPanel.svelte';
   import SerialPanel from './lib/SerialPanel.svelte';
   import SerialTools from './lib/SerialTools.svelte';
+  import TargetMemory from './lib/TargetMemory.svelte';
   import { serial } from './lib/serial.svelte';
   import ProjectMenu from './lib/ProjectMenu.svelte';
   import { settings } from './lib/settings.svelte';
@@ -172,9 +175,114 @@
   }
 
   let benchView: Workbench | undefined = $state();
+  let palette: CommandPalette | undefined = $state();
+  let paletteOpen = $state(false);
+
+  const TAB_COMMANDS: [string, string][] = [
+    ['serial', 'Afficher le moniteur série'],
+    ['plot', 'Afficher le traceur'],
+    ['env', "Afficher l'environnement"],
+    ['log', 'Afficher le journal'],
+    ['build', 'Afficher le build'],
+    ['warn', 'Afficher les avertissements'],
+  ];
+
+  /** Commandes possibles à cet instant (palette Cmd/Ctrl+K, section 10.6). */
+  const commands = $derived.by((): Command[] => {
+    const out: Command[] = [];
+    const add = (c: Command): number => out.push(c);
+    const project = bench.project !== null;
+    const debugging = bench.debugging;
+    // Simulation
+    if (bench.status.state === 'running') add({ id: 'pause', label: 'Mettre en pause', group: 'Simulation', shortcut: 'Espace', run: togglePause });
+    else if (bench.status.state === 'paused') add({ id: 'resume', label: 'Reprendre', group: 'Simulation', shortcut: 'Espace', run: togglePause });
+    else if (!running && project) add({ id: 'start', label: 'Démarrer la simulation', group: 'Simulation', run: () => void bench.start() });
+    if (!running && project) add({ id: 'debug', label: 'Déboguer dans VS Code', group: 'Simulation', run: () => void bench.startDebug() });
+    if (live && !debugging) add({ id: 'reset', label: 'Réinitialiser', group: 'Simulation', shortcut: 'R', run: () => void bench.reset() });
+    if ((live || off) && !debugging)
+      add({ id: 'power', label: off ? "Rétablir l'alimentation" : "Couper l'alimentation", group: 'Simulation', run: () => void bench.setPower(off) });
+    if (running) add({ id: 'stop', label: 'Arrêter la simulation', group: 'Simulation', run: () => void bench.stop() });
+    // Paillasse
+    if (project) {
+      add(
+        bench.mode === 'edit'
+          ? { id: 'mode', label: 'Passer en mode Simulation', group: 'Mode', shortcut: 'E', run: () => (bench.mode = 'simulate') }
+          : { id: 'mode', label: 'Passer en mode Édition', group: 'Mode', shortcut: 'E', run: () => (bench.mode = 'edit') },
+      );
+      if (bench.canUndo) add({ id: 'undo', label: 'Annuler', group: 'Édition', shortcut: `${MOD}Z`, run: () => void bench.undo() });
+      if (bench.canRedo) add({ id: 'redo', label: 'Rétablir', group: 'Édition', shortcut: `${MOD}⇧Z`, run: () => void bench.redo() });
+      add({ id: 'note', label: 'Ajouter une note', group: 'Édition', run: () => benchView?.addNoteAtCenter() });
+      add({ id: 'fit', label: 'Ajuster la vue', group: 'Vue', shortcut: `${MOD}0`, run: () => benchView?.fit() });
+      add({ id: 'zoom100', label: 'Zoom à 100 %', group: 'Vue', shortcut: `${MOD}1`, run: () => benchView?.actualSize() });
+    }
+    add({
+      id: 'inspector',
+      label: inspectorOpen ? "Masquer l'inspecteur" : "Afficher l'inspecteur",
+      group: 'Vue',
+      run: () => (inspectorOpen = !inspectorOpen),
+    });
+    add({
+      id: 'dock',
+      label: dockOpen ? 'Replier le panneau du bas' : 'Déplier le panneau du bas',
+      group: 'Vue',
+      run: () => (dockOpen = !dockOpen),
+    });
+    for (const [id, label] of TAB_COMMANDS) {
+      if (id !== tab || !dockOpen)
+        add({ id: `tab-${id}`, label, group: 'Panneau', run: () => ((tab = id), (dockOpen = true)) });
+    }
+    for (const pref of ['system', 'light', 'dark'] as const) {
+      if (pref !== theme.preference)
+        add({ id: `theme-${pref}`, label: `Passer au ${THEME_LABEL[pref].toLowerCase()}`, group: 'Vue', keywords: 'apparence couleurs', run: () => theme.set(pref) });
+    }
+    if (!running) add({ id: 'project', label: 'Ouvrir ou créer un projet…', group: 'Projet', run: () => void menu?.show() });
+    if (project)
+      add({
+        id: 'export-wiring',
+        label: 'Exporter la liste de câblage…',
+        group: 'Projet',
+        keywords: 'nomenclature matériel achat markdown',
+        run: () => void bench.exportWiring(),
+      });
+    if (project) {
+      for (const kind of ['svg', 'png'] as const)
+        add({
+          id: `export-image-${kind}`,
+          label: `Exporter la paillasse en image ${kind.toUpperCase()}…`,
+          group: 'Projet',
+          keywords: 'image impression schéma capture',
+          run: () => void benchView?.exportImage(kind),
+        });
+    }
+    // Composants du catalogue : posés au centre de la vue, en Édition (comme le menu).
+    const catalog = Object.values(bench.project?.components ?? {}).sort((a, b) =>
+      a.manifest.name.localeCompare(b.manifest.name, 'fr'),
+    );
+    for (const c of catalog) {
+      add({
+        id: `add-${c.id}`,
+        label: `Ajouter : ${c.manifest.name}`,
+        group: 'Composant',
+        keywords: `composant ${c.id}`,
+        run: () => {
+          const used = new Set(bench.instances.map((i) => i.id));
+          bench.mode = 'edit';
+          void bench.addComponent(c.id, freeId(c.id, used), benchView?.center() ?? [480, 96]);
+        },
+      });
+    }
+    return out;
+  });
 
   function onkeydown(e: KeyboardEvent): void {
     const target = e.target as Element | null;
+    // Palette : Cmd/Ctrl+K, y compris depuis un champ ; la palette gère ensuite son clavier.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      if (!paletteOpen) void palette?.show();
+      return;
+    }
+    if (paletteOpen) return;
     if (target?.closest('input, select, textarea, [contenteditable]')) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === '0' || e.key === '1')) {
       e.preventDefault();
@@ -205,9 +313,17 @@
 
 <svelte:window {onkeydown} />
 
+<CommandPalette bind:this={palette} bind:open={paletteOpen} {commands} />
+
 <div class="app" class:no-inspector={!inspectorOpen} class:no-dock={!dockOpen}>
   <header class="toolbar">
-    <ProjectMenu bind:this={menu} bind:open={menuOpen} bind:path disabled={running} />
+    <ProjectMenu
+      bind:this={menu}
+      bind:open={menuOpen}
+      bind:path
+      disabled={running}
+      onexportimage={(kind) => void benchView?.exportImage(kind)}
+    />
     {#if bench.project}
       <span class="board-name"><span class="quiet">Carte</span>{bench.project.board_name}</span>
     {/if}
@@ -282,6 +398,13 @@
         {/snippet}
       </Banner>
     {/if}
+    {#if bench.exportError}
+      <Banner tone="warn" message={bench.exportError}>
+        {#snippet actions()}
+          <Button onclick={() => (bench.exportError = null)}>Fermer</Button>
+        {/snippet}
+      </Banner>
+    {/if}
     {#if bench.debug?.launch_json_error}
       <Banner tone="warn" message="{bench.debug.launch_json_error}." />
     {/if}
@@ -318,6 +441,17 @@
             <Button variant="primary" icon="download" onclick={installUpdate}>Installer et redémarrer</Button>
             <Button onclick={() => (update = null)}>Plus tard</Button>
           {/if}
+        {/snippet}
+      </Banner>
+    {/if}
+    {#if bench.targetMemory?.state === 'missing' && bench.targetMemory.install && !bench.armBannerHidden}
+      <Banner
+        tone="info"
+        message="Chaîne ARM introuvable : la jauge mémoire de la vraie cible est indisponible, la simulation fonctionne sans. Pour l'activer, installez-la ({bench.targetMemory.install_size}) avec la commande ci-dessous dans un terminal ; la jauge apparaît au build suivant."
+      >
+        <pre class="data command">{bench.targetMemory.install}</pre>
+        {#snippet actions()}
+          <Button onclick={() => (bench.armBannerHidden = true)}>Plus tard</Button>
         {/snippet}
       </Banner>
     {/if}
@@ -454,6 +588,7 @@
       {:else if bench.build.result}
         <span>Build sim <span class="data">{formatSeconds(bench.build.result.duration_ms)}</span></span>
       {/if}
+      <TargetMemory />
       {#if bench.usage}
         <span title="Processeur utilisé par le firmware, en pourcentage d'un cœur. Pause automatique au-delà de 80 % pendant 5 s.">
           CPU <span class="data meter cpu">{formatCpu(bench.usage.cpu)}</span>

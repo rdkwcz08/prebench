@@ -18,6 +18,8 @@ const COMMANDS: &[&str] = &[
     "component_control",
     "uart_send",
     "export_serial",
+    "export_wiring",
+    "export_image",
     "open_in_editor",
     "start_debug",
     "save_bench",

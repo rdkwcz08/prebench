@@ -19,6 +19,8 @@ set(PREBENCH_SIM_EXCLUDE_REGEX "/(system_stm32[a-z0-9]*|syscalls|sysmem)\\.c$"
 function(prebench_cubemx_sources out_var project_dir)
   file(GLOB _srcs CONFIGURE_DEPENDS "${project_dir}/Core/Src/*.c")
   list(FILTER _srcs EXCLUDE REGEX "${PREBENCH_SIM_EXCLUDE_REGEX}")
+  # Métadonnées macOS « ._* » (copie sur exFAT/FAT/SMB) : jamais du C.
+  list(FILTER _srcs EXCLUDE REGEX "/\\._[^/]*$")
   if(NOT _srcs)
     message(FATAL_ERROR "Aucune source dans ${project_dir}/Core/Src : est-ce un projet STM32CubeMX ?")
   endif()

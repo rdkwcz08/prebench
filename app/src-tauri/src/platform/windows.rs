@@ -74,7 +74,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::ProcessStatus::{
@@ -82,7 +82,7 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenThread, ProcessPowerThrottling, ResumeThread,
-    SetProcessInformation, SuspendThread, BELOW_NORMAL_PRIORITY_CLASS,
+    SetProcessInformation, SuspendThread, BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED,
     PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
     PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
     PROCESS_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
@@ -365,4 +365,100 @@ fn tsc_cycles_per_ns() -> f64 {
             0.0
         }
     })
+}
+
+/// Chaîne ARM officielle pour la jauge mémoire (section 14, étape 11).
+/// Taille non mesurée sous Windows : celle de la même chaîne sous macOS.
+pub const ARM_TOOLCHAIN_INSTALL: &str = "winget install --id Arm.GnuArmEmbeddedToolchain -e";
+pub const ARM_TOOLCHAIN_SIZE: &str = "environ 1 Go";
+
+/// Dossiers où chercher arm-none-eabi-gcc après le PATH : l'installateur
+/// n'ajoute pas la chaîne au PATH par défaut.
+pub fn arm_toolchain_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(base) = std::env::var_os(var) {
+            dirs.extend(super::toolchain::versioned_dirs(
+                &PathBuf::from(base).join("Arm GNU Toolchain arm-none-eabi"),
+                &["bin"],
+            ));
+        }
+    }
+    dirs.extend(standard_tool_dirs());
+    dirs
+}
+
+/// Outil de build en arrière-plan (jauge mémoire) : priorité basse, héritée
+/// par make et le compilateur ; lancé suspendu pour entrer dans le Job Object
+/// avant de créer le moindre processus enfant (`after_background_spawn`).
+pub fn background_tool_command(program: &std::path::Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    cmd
+}
+
+/// Job Object d'un build en arrière-plan : tout l'arbre est tué à la
+/// destruction du garde (annulation), sauf après `disarm` (fin normale).
+pub struct BackgroundGuard {
+    job: HANDLE,
+    armed: bool,
+}
+
+// SAFETY : un handle de Job Object est utilisable depuis n'importe quel fil.
+unsafe impl Send for BackgroundGuard {}
+
+impl BackgroundGuard {
+    /// Le processus s'est terminé seul : rien à tuer.
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BackgroundGuard {
+    fn drop(&mut self) {
+        if self.job.is_null() {
+            return;
+        }
+        // SAFETY : handle créé par CreateJobObjectW, fermé une seule fois.
+        unsafe {
+            if self.armed {
+                TerminateJobObject(self.job, 1);
+            }
+            CloseHandle(self.job);
+        }
+    }
+}
+
+/// Place le processus suspendu dans un Job Object (kill on close), puis le
+/// reprend. Sans Job Object, le processus est repris quand même.
+pub fn after_background_spawn(child: &tokio::process::Child) -> BackgroundGuard {
+    let mut guard = BackgroundGuard {
+        job: std::ptr::null_mut(),
+        armed: true,
+    };
+    if let Some(handle) = child.raw_handle() {
+        // SAFETY : `handle` est le handle valide du processus enfant suspendu ;
+        // la structure est initialisée et de la taille annoncée ; le Job
+        // Object est fermé par BackgroundGuard.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if !job.is_null() {
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                AssignProcessToJobObject(job, handle as HANDLE);
+                guard.job = job;
+            }
+        }
+    }
+    if let Some(pid) = child.id() {
+        // Ignoré : un processus déjà terminé n'a rien à reprendre.
+        let _ = resume_process(pid);
+    }
+    guard
 }

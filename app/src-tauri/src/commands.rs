@@ -45,6 +45,9 @@ pub struct AppState {
     /// Panneau environnement (section 8.5) : gardé pendant la session de
     /// l'app, pas dans prebench.toml.
     environment: std::sync::Mutex<crate::core::environment::Environment>,
+    /// Build de la vraie cible en arrière-plan (jauge mémoire) : abandonné
+    /// par un nouveau build « sim » ou un changement de projet.
+    target_build: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl AppState {
@@ -287,6 +290,7 @@ pub async fn open_project(
     let mut session = state.session.lock().await;
     if session.as_ref().map(|s| s.dir.as_path()) != Some(dir.as_path()) {
         *session = None; // arrête la surveillance du projet précédent
+        cancel_target_build(&app);
         *session = Some(session::start(app.clone(), dir, on_project_changed)?);
     }
     Ok(view)
@@ -766,6 +770,8 @@ pub(crate) async fn build_project<R: Runtime>(
 ) -> CoreResult<Built> {
     let state = app.state::<AppState>();
     let _one_at_a_time = state.build_lock.lock().await;
+    // Le build « sim » passe d'abord : celui de la vraie cible est relancé après.
+    cancel_target_build(app);
     let _ = app.emit("build:state", BuildStateEvent { state: "building" });
     let started = std::time::Instant::now();
     let build_dir = build::build_dir_for(&cache_dir(app)?, dir);
@@ -783,6 +789,7 @@ pub(crate) async fn build_project<R: Runtime>(
     let (diagnostics, outcome) = match result {
         Ok((exe, log)) => {
             configure_intellisense(app, dir, &build_dir);
+            spawn_target_build(app, root, dir, toolchain);
             (
                 diagnostics::parse(&log, dir),
                 build::run_copy(&exe, &build_dir).map(|firmware| Built {
@@ -825,6 +832,179 @@ pub(crate) async fn build_project<R: Runtime>(
         },
     );
     outcome
+}
+
+/// Jauge mémoire de la vraie cible (section 14, étape 11), « target:memory ».
+/// `state` : building, ok, unavailable, missing (chaîne ARM absente), error,
+/// cancelled (build abandonné : l'interface garde l'affichage précédent).
+#[derive(Clone, Serialize, Default)]
+struct TargetMemoryEvent {
+    state: &'static str,
+    /// Occupation donnée par l'éditeur de liens, en octets.
+    ram: Option<build::target::Region>,
+    flash: Option<build::target::Region>,
+    /// Capacités de la carte (ram_kb, flash_kb), en octets : base des pourcentages.
+    ram_total: u64,
+    flash_total: u64,
+    message: Option<String>,
+    /// Chaîne ARM absente : commande d'installation et taille.
+    install: Option<&'static str>,
+    install_size: Option<&'static str>,
+}
+
+/// Lignes de la sortie d'un build de la vraie cible en échec recopiées dans le Journal.
+const MAX_TARGET_LOG_LINES: usize = 40;
+
+/// Abandonne le build de la vraie cible en cours (son arbre de processus est tué).
+fn cancel_target_build<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let handle = state
+        .target_build
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(handle) = handle {
+        handle.abort();
+        let _ = app.emit(
+            "target:memory",
+            TargetMemoryEvent {
+                state: "cancelled",
+                ..TargetMemoryEvent::default()
+            },
+        );
+    }
+}
+
+/// Lance en arrière-plan le build de la vraie cible, après un build « sim » réussi.
+fn spawn_target_build<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    dir: &Path,
+    toolchain: &Toolchain,
+) {
+    let state = app.state::<AppState>();
+    let Ok(mut slot) = state.target_build.lock() else {
+        return;
+    };
+    if let Some(previous) = slot.take() {
+        previous.abort();
+    }
+    let (app, root, dir) = (app.clone(), root.to_path_buf(), dir.to_path_buf());
+    let search_path = toolchain.search_path.clone();
+    let cmake = toolchain.path_of(ToolKind::Cmake).map(Path::to_path_buf);
+    *slot = Some(tauri::async_runtime::spawn(async move {
+        let event = target_memory(&app, &root, &dir, &search_path, cmake.as_deref()).await;
+        let _ = app.emit("target:memory", event);
+    }));
+}
+
+async fn target_memory<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    dir: &Path,
+    search_path: &std::ffi::OsStr,
+    cmake: Option<&Path>,
+) -> TargetMemoryEvent {
+    use build::target::{self, Plan};
+    let board = match Project::load(dir).and_then(|p| Board::load(&root.join("boards"), &p.board)) {
+        Ok(b) => b,
+        Err(e) => {
+            return TargetMemoryEvent {
+                state: "error",
+                message: Some(e.to_string()),
+                ..TargetMemoryEvent::default()
+            }
+        }
+    };
+    let base = TargetMemoryEvent {
+        ram_total: u64::from(board.ram_kb) * 1024,
+        flash_total: u64::from(board.flash_kb) * 1024,
+        ..TargetMemoryEvent::default()
+    };
+    let (toolchain_file, search_path) = match target::plan(dir, search_path) {
+        Plan::Unavailable(reason) => {
+            return TargetMemoryEvent {
+                state: "unavailable",
+                message: Some(reason.into()),
+                ..base
+            }
+        }
+        Plan::ToolchainMissing => {
+            return TargetMemoryEvent {
+                state: "missing",
+                message: Some(format!(
+                    "{} introuvable : la simulation fonctionne sans",
+                    crate::platform::toolchain::arm_gcc_name()
+                )),
+                install: Some(crate::platform::ARM_TOOLCHAIN_INSTALL),
+                install_size: Some(crate::platform::ARM_TOOLCHAIN_SIZE),
+                ..base
+            }
+        }
+        Plan::Ready {
+            toolchain_file,
+            search_path,
+        } => (toolchain_file, search_path),
+    };
+    let (Some(cmake), Ok(cache)) = (cmake, cache_dir(app)) else {
+        return TargetMemoryEvent {
+            state: "error",
+            message: Some("CMake ou dossier de cache introuvable".into()),
+            ..base
+        };
+    };
+    let _ = app.emit(
+        "target:memory",
+        TargetMemoryEvent {
+            state: "building",
+            ..base.clone()
+        },
+    );
+    let target_dir = target::target_dir_for(&cache, dir);
+    match target::build(cmake, dir, &target_dir, &toolchain_file, &search_path).await {
+        Ok(usage) => {
+            let mismatch = target::board_mismatch(&usage, board.ram_kb, board.flash_kb);
+            if let Some(text) = &mismatch {
+                log(app, format!("jauge mémoire : {text}"));
+            }
+            TargetMemoryEvent {
+                state: "ok",
+                ram: Some(usage.ram),
+                flash: Some(usage.flash),
+                message: mismatch,
+                ..base
+            }
+        }
+        Err(e) => {
+            let (text, hint) = match &e {
+                target::TargetError::Failed { log, hint } => (log.as_str(), hint.clone()),
+                _ => ("", None),
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            for line in &lines[lines.len().saturating_sub(MAX_TARGET_LOG_LINES)..] {
+                let _ = app.emit(
+                    "sim:log",
+                    LogEvent {
+                        source: "build",
+                        level: 2,
+                        text: format!("vraie cible : {line}"),
+                    },
+                );
+            }
+            let message = hint.unwrap_or_else(|| match e {
+                target::TargetError::Failed { .. } => {
+                    "build de la vraie cible en échec : voir le Journal".into()
+                }
+                other => other.to_string(),
+            });
+            log(app, format!("jauge mémoire : {message}"));
+            TargetMemoryEvent {
+                state: "error",
+                message: Some(message),
+                ..base
+            }
+        }
+    }
 }
 
 /// IntelliSense de VS Code : compile_commands.json du build « sim » inscrit
@@ -1305,7 +1485,119 @@ pub async fn export_serial(
     name: String,
     text: String,
 ) -> CoreResult<Option<String>> {
-    let simple = name.ends_with(".txt")
+    save_export(
+        &app,
+        &state,
+        "Exporter la sortie série",
+        ("Texte", &["txt"]),
+        &name,
+        text.as_bytes(),
+    )
+    .await
+}
+
+/// Liste de câblage et nomenclature (section 10.5), en Markdown, générées par
+/// l'interface : « Enregistrer sous » dans le dossier du projet.
+#[tauri::command]
+pub async fn export_wiring(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    text: String,
+) -> CoreResult<Option<String>> {
+    save_export(
+        &app,
+        &state,
+        "Exporter la liste de câblage",
+        ("Markdown", &["md"]),
+        &name,
+        text.as_bytes(),
+    )
+    .await
+}
+
+/// Image de la paillasse (SVG ou PNG, selon l'extension de `name`), composée
+/// par l'interface et transmise en base64.
+#[tauri::command]
+pub async fn export_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    data: String,
+) -> CoreResult<Option<String>> {
+    if data.len() > IMAGE_MAX_BASE64 {
+        return Err(CoreError::Open(
+            "image trop volumineuse (16 Mo au plus)".into(),
+        ));
+    }
+    let bytes = decode_base64(&data)
+        .ok_or_else(|| CoreError::Open("image illisible (base64 invalide)".into()))?;
+    let filter: (&str, &[&str]) = if name.ends_with(".png") {
+        ("Image PNG", &["png"])
+    } else {
+        ("Image SVG", &["svg"])
+    };
+    save_export(
+        &app,
+        &state,
+        "Exporter la paillasse en image",
+        filter,
+        &name,
+        &bytes,
+    )
+    .await
+}
+
+/// Base64 d'une image de 16 Mo au plus (4 caractères pour 3 octets).
+const IMAGE_MAX_BASE64: usize = 16 * 1024 * 1024 / 3 * 4 + 4;
+
+/// Base64 standard (RFC 4648, avec remplissage) ; None si invalide.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => u32::from(c - b'A'),
+            b'a'..=b'z' => u32::from(c - b'a') + 26,
+            b'0'..=b'9' => u32::from(c - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let bytes = text.trim().as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 || chunk[..4 - pad].contains(&b'=') {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &chunk[..4 - pad] {
+            n = (n << 6) | value(c)?;
+        }
+        n <<= 6 * pad as u32;
+        let three = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&three[..3 - pad]);
+    }
+    Some(out)
+}
+
+/// Fenêtre « Enregistrer sous » dans le dossier du projet, puis écriture.
+/// Nom proposé simple (ASCII, extension du filtre), 16 Mo au plus.
+async fn save_export(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    title: &str,
+    filter: (&str, &[&str]),
+    name: &str,
+    data: &[u8],
+) -> CoreResult<Option<String>> {
+    let simple = filter
+        .1
+        .iter()
+        .any(|ext| name.ends_with(&format!(".{ext}")))
         && name.len() <= 80
         && name
             .chars()
@@ -1314,9 +1606,9 @@ pub async fn export_serial(
     if !simple {
         return Err(CoreError::Open(format!("nom de fichier refusé : {name}")));
     }
-    if text.len() > 2 * 1024 * 1024 {
+    if data.len() > 16 * 1024 * 1024 {
         return Err(CoreError::Open(
-            "export trop volumineux (2 Mo au plus)".into(),
+            "export trop volumineux (16 Mo au plus)".into(),
         ));
     }
     let dir = state
@@ -1326,13 +1618,30 @@ pub async fn export_serial(
         .as_ref()
         .map(|s| s.dir.clone())
         .ok_or(CoreError::NotRunning)?;
-    let Some(path) =
-        crate::platform::ask_save_path(&app, "Exporter la sortie série", &dir, &name).await
-    else {
+    let Some(path) = crate::platform::ask_save_path(app, title, &dir, name, filter).await else {
         return Ok(None);
     };
-    std::fs::write(&path, text)?;
+    std::fs::write(&path, data)?;
     Ok(Some(path.display().to_string()))
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::decode_base64;
+
+    #[test]
+    fn decodes_with_and_without_padding() {
+        assert_eq!(
+            decode_base64("UHJlYmVuY2g=").as_deref(),
+            Some(&b"Prebench"[..])
+        );
+        assert_eq!(decode_base64("UE5H").as_deref(), Some(&b"PNG"[..]));
+        assert_eq!(decode_base64("w6k=").as_deref(), Some("é".as_bytes()));
+        assert_eq!(decode_base64("").as_deref(), Some(&b""[..]));
+        assert_eq!(decode_base64("abc"), None);
+        assert_eq!(decode_base64("ab=c"), None);
+        assert_eq!(decode_base64("a*bc"), None);
+    }
 }
 
 /// Action sur un contrôle déclaré dans le manifeste (bouton, curseur…).

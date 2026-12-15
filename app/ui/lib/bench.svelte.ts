@@ -22,13 +22,14 @@ import type {
   SimState,
   StatesEvent,
   StatusEvent,
+  TargetMemoryEvent,
   TemplateInfo,
   UsageEvent,
   WarnEvent,
 } from './types';
 import { displays } from './displays.svelte';
 import { onNextFrame, setCadence } from './frame';
-import { BOARD_ORIGIN } from './geometry';
+import { BOARD_ORIGIN, boardPads } from './geometry';
 import { serial } from './serial.svelte';
 import { settings } from './settings.svelte';
 import type { Check, Level, Note, PinConfig, PlacedComponent, SaveView, TableRow, Wire } from './types';
@@ -36,6 +37,7 @@ import type { Check, Level, Note, PinConfig, PlacedComponent, SaveView, TableRow
 /** États d'une session de simulation : le cœur envoie états, nets et broches. */
 const SESSION: SimState[] = ['starting', 'running', 'paused', 'breakpoint', 'off'];
 import { loadView, type ViewComponent } from './views';
+import { wiringMarkdown } from './wiring';
 
 /** Tampons bornés (règle 16.2.11). */
 const MAX_LOG_LINES = 1000;
@@ -156,6 +158,14 @@ export class Bench {
   usage = $state<UsageEvent | null>(null);
   /** Build en cours, puis résultat du dernier build (onglet Build). */
   build = $state<{ running: boolean; result: BuildResultEvent | null }>({ running: false, result: null });
+  /**
+   * Jauge mémoire de la vraie cible : dernier résultat (gardé pendant la
+   * mesure suivante) et mesure en cours ; null avant le premier build.
+   */
+  targetMemory = $state<TargetMemoryEvent | null>(null);
+  targetMeasuring = $state(false);
+  /** Bannière « chaîne ARM introuvable » masquée jusqu'à la fermeture de l'app. */
+  armBannerHidden = $state(false);
   /** Session de débogage en cours de préparation ou ouverte ; null sinon. */
   debug = $state<DebugView | null>(null);
   /** Dernière intervention d'un garde-fou, affichée en bannière. */
@@ -219,6 +229,13 @@ export class Bench {
     await listen<BuildResultEvent>('build:result', (e) => {
       this.build = { running: false, result: e.payload };
     });
+    await listen<TargetMemoryEvent>('target:memory', (e) => {
+      const m = e.payload;
+      this.targetMeasuring = m.state === 'building';
+      // Mesure lancée ou abandonnée : l'affichage précédent reste.
+      if (m.state === 'building' && this.targetMemory?.state === 'ok') return;
+      if (m.state !== 'cancelled') this.targetMemory = m;
+    });
     await listen<ProjectChangedEvent>('project:changed', () => void this.refresh());
     await listen<LogEvent>('sim:log', (e) => this.log(e.payload.source, e.payload.text));
     await listen<WarnEvent>('sim:warn', (e) => this.warn(e.payload.text));
@@ -254,6 +271,10 @@ export class Bench {
   async open(path: string): Promise<void> {
     const project = await invoke<ProjectView>('open_project', { path });
     const instances = placeInstances(project);
+    if (this.project?.path !== project.path) {
+      this.targetMemory = null;
+      this.targetMeasuring = false;
+    }
     this.project = project;
     this.instances = instances;
     this.wires = project.wires;
@@ -526,14 +547,85 @@ export class Bench {
     await this.loadPreview();
   }
 
+  /**
+   * Échec d'un export : bannière (jamais d'échec silencieux) et Journal, avec
+   * la cause renvoyée par le cœur ou par Tauri.
+   */
+  exportError = $state<string | null>(null);
+
+  /**
+   * Échec d'un export de `what` (« la liste de câblage », « l'image de la
+   * paillasse ») : bannière et Journal, avec la cause.
+   */
+  exportFailed(what: string, e: unknown): void {
+    const cause = e instanceof Error ? e.message : String(e);
+    this.exportError = `Export de ${what} impossible : ${cause}. Réessayez ; si l'erreur revient, signalez-la avec ce message.`;
+    this.log('prebench', `export de ${what} impossible : ${cause}`);
+  }
+
+  /** Fenêtre « Enregistrer sous » ouverte par le cœur, puis écriture du fichier. */
+  private async saveExport(command: string, what: string, args: Record<string, string>): Promise<void> {
+    this.exportError = null;
+    try {
+      const path = await invoke<string | null>(command, args);
+      if (path !== null) this.log('prebench', `export de ${what} : ${path}`);
+    } catch (e) {
+      this.exportFailed(what, e);
+    }
+  }
+
   /** Export série : fenêtre « Enregistrer sous » ouverte par le cœur. */
   async exportSerial(name: string, text: string): Promise<void> {
-    try {
-      const path = await invoke<string | null>('export_serial', { name, text });
-      if (path !== null) this.log('prebench', `sortie série exportée : ${path}`);
-    } catch (e) {
-      this.log('prebench', `export impossible : ${String(e)}`);
-    }
+    await this.saveExport('export_serial', 'la sortie série', { name, text });
+  }
+
+  /** Image de la paillasse (Workbench.svelte, benchImage.ts), en base64. */
+  async exportImage(kind: 'svg' | 'png', data: string): Promise<void> {
+    await this.saveExport('export_image', "l'image de la paillasse", {
+      name: `paillasse-${this.projectSlug()}.${kind}`,
+      data,
+    });
+  }
+
+  /** Nom du dossier du projet en ASCII, pour les fichiers exportés. */
+  private projectSlug(): string {
+    const folder = this.project?.path.split(/[\\/]/).filter(Boolean).pop() ?? 'projet';
+    return (
+      folder
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'projet'
+    );
+  }
+
+  /**
+   * Liste de câblage et nomenclature (section 10.5) : Markdown généré ici
+   * (wiring.ts), « Enregistrer sous » ouvert par le cœur dans le dossier du
+   * projet, « cablage-<projet>.md » proposé.
+   */
+  async exportWiring(): Promise<void> {
+    const project = this.project;
+    if (project === null) return;
+    const folder = project.path.split(/[\\/]/).filter(Boolean).pop() ?? 'projet';
+    const text = wiringMarkdown({
+      project,
+      pads: boardPads(project),
+      instances: this.instances.map((i) => ({
+        id: i.id,
+        type: i.type,
+        name: i.name,
+        onboard: i.onboard,
+        params: i.params,
+        manifest: i.info?.manifest,
+      })),
+      wires: this.wires,
+      projectName: folder,
+      version: __APP_VERSION__,
+      date: new Date(),
+    });
+    await this.saveExport('export_wiring', 'la liste de câblage', { name: `cablage-${this.projectSlug()}.md`, text });
   }
 
   /** Ouvre l'emplacement d'une erreur dans l'éditeur de l'utilisateur. */

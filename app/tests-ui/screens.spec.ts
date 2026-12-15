@@ -71,6 +71,31 @@ for (const theme of THEMES) {
     });
   });
 
+  test(`jauge mémoire de la cible, thème ${theme.name}`, async ({ bench }, info) => {
+    await bench.page.emulateMedia({ colorScheme: theme.scheme, reducedMotion: 'reduce' });
+    await bench.emit('sim:status', { state: 'running', message: 'En cours' });
+    await bench.emit('sim:usage', { cpu: 3.1, memory: 2.6 * 1024 * 1024, memory_limit: 256 * 1024 * 1024 });
+    await bench.emit('build:result', { ok: true, duration_ms: 1234, errors: 0, warnings: 0, diagnostics: [] });
+    // RAM à 85 % (avertissement), flash à 104 % (dépassement).
+    await bench.emit('target:memory', {
+      state: 'ok',
+      ram: { used: Math.round(96 * 1024 * 0.85), size: 96 * 1024 },
+      flash: { used: 532 * 1024, size: 512 * 1024 },
+      ram_total: 96 * 1024,
+      flash_total: 512 * 1024,
+      message: null,
+      install: null,
+      install_size: null,
+    });
+    await expect(bench.page.locator('footer .gauge')).toHaveCount(2);
+
+    mkdirSync(outDir, { recursive: true });
+    await bench.page.locator('footer').screenshot({
+      path: `${outDir}jauge-memoire-${theme.name}-${info.project.name}.png`,
+      animations: 'disabled',
+    });
+  });
+
   test(`point d'arrêt, thème ${theme.name}`, async ({ bench }, info) => {
     await bench.page.emulateMedia({ colorScheme: theme.scheme, reducedMotion: 'reduce' });
     await bench.page.getByRole('button', { name: 'Déboguer' }).click();

@@ -16,6 +16,7 @@
 <script lang="ts">
   import { bench } from './bench.svelte';
   import { boardPads, defaultColor, LEVEL_TONE, LEVEL_WORD, WIRE_HEX, WIRE_LABEL } from './geometry';
+  import { VALUE_WORD } from './words';
   import { adcRaw, frequency, fr, hex, millis, parseInteger, percent, volts } from './format';
   import { memberLabel, Netlist, netKey } from './netlist';
   import ParamTable from './ParamTable.svelte';
@@ -77,30 +78,6 @@
     pings: 'Pings reçus',
     spiBytes: 'Octets reçus en SPI',
     colors: 'LED allumées',
-  };
-  /** Valeurs de mots (paramètres enum, statut d'un modèle) en français. */
-  const VALUE_WORD: Record<string, string> = {
-    red: 'Rouge',
-    green: 'Vert',
-    blue: 'Bleu',
-    yellow: 'Jaune',
-    orange: 'Orange',
-    white: 'Blanc',
-    black: 'Noir',
-    cathode: 'Cathode commune',
-    anode: 'Anode commune',
-    passive: 'Passif',
-    active: 'Actif',
-    ok: 'Dans la plage',
-    'out-of-range': 'Hors plage',
-    'no-signal': 'Sans signal PWM',
-    unpowered: 'Non alimenté',
-    fixed: 'Valeur fixe',
-    slider: 'Curseur',
-    bgr: 'BGR (le plus courant)',
-    rgb: 'RGB',
-    grb: 'GRB (WS2812)',
-    grbw: 'GRBW (SK6812)',
   };
 
   /** Valeur d'état d'un modèle, en texte, selon sa clé. */
@@ -483,7 +460,7 @@
             {#if def.type === 'enum'}
               <select
                 value={String(value)}
-                onkeydown={(e) => e.stopPropagation()}
+                onkeydown={(e) => !(e.metaKey || e.ctrlKey) && e.stopPropagation()}
                 onchange={(e) => {
                   const raw = e.currentTarget.value;
                   const match = (def.values ?? []).find((x) => String(x) === raw);

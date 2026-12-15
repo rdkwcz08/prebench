@@ -69,7 +69,7 @@ label = "D14"
 caps  = ["gpio", "exti", "i2c1:SDA"]
 af    = { "i2c1:SDA" = 4 }
 
-# --- SPI1 (CS logiciel sur D10) ----------------------------------------------------
+# --- SPI1 (CS logiciel sur D10) ; SPI3 sur D3/D5/D4 (PB3, PB4, PB5 en AF6) -----------
 
 [pins.PA5]
 label   = "D13"
@@ -79,17 +79,18 @@ onboard = "led:LD2"
 
 [pins.PA6]
 label = "D12"
-caps  = ["gpio", "exti", "spi1:MISO"]
-af    = { "spi1:MISO" = 5 }
+caps  = ["gpio", "exti", "spi1:MISO", "pwm:TIM3_CH1"]
+af    = { "spi1:MISO" = 5, "pwm:TIM3_CH1" = 2 }
 
 [pins.PA7]
 label = "D11"
-caps  = ["gpio", "exti", "spi1:MOSI"]
-af    = { "spi1:MOSI" = 5 }
+caps  = ["gpio", "exti", "spi1:MOSI", "pwm:TIM3_CH2"]
+af    = { "spi1:MOSI" = 5, "pwm:TIM3_CH2" = 2 }
 
 [pins.PB6]
 label = "D10"
-caps  = ["gpio", "exti"]
+caps  = ["gpio", "exti", "pwm:TIM4_CH1"]
+af    = { "pwm:TIM4_CH1" = 2 }
 
 # --- Entrées ADC (ADC1) ----------------------------------------------------------
 
@@ -107,7 +108,8 @@ caps  = ["gpio", "exti", "adc1:CH4"]
 
 [pins.PB0]
 label = "A3"
-caps  = ["gpio", "exti", "adc1:CH8"]
+caps  = ["gpio", "exti", "adc1:CH8", "pwm:TIM3_CH3"]
+af    = { "pwm:TIM3_CH3" = 2 }
 
 [pins.PC1]
 label = "A4"
@@ -131,8 +133,8 @@ af    = { "pwm:TIM2_CH3" = 1 }
 
 [pins.PB4]
 label = "D5"
-caps  = ["gpio", "exti", "pwm:TIM3_CH1"]
-af    = { "pwm:TIM3_CH1" = 2 }
+caps  = ["gpio", "exti", "pwm:TIM3_CH1", "spi3:MISO"]
+af    = { "pwm:TIM3_CH1" = 2, "spi3:MISO" = 6 }
 
 [pins.PC7]
 label = "D9"
@@ -147,11 +149,13 @@ caps  = ["gpio", "exti"]
 
 [pins.PB3]
 label = "D3"
-caps  = ["gpio", "exti"]
+caps  = ["gpio", "exti", "spi3:SCK"]
+af    = { "spi3:SCK" = 6 }
 
 [pins.PB5]
 label = "D4"
-caps  = ["gpio", "exti"]
+caps  = ["gpio", "exti", "spi3:MOSI"]
+af    = { "spi3:MOSI" = 6 }
 
 [pins.PA9]
 label = "D8"

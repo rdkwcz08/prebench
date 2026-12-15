@@ -20,6 +20,9 @@ pub struct Board {
     pub framework: Vec<String>,
     pub logic_voltage: f64,
     pub adc_bits: u8,
+    /// RAM et flash de la vraie cible, en Ko de 1 024 octets (jauge mémoire).
+    pub ram_kb: u32,
+    pub flash_kb: u32,
     /// Tension de référence de l'ADC (pleine échelle) ; absente : logic_voltage.
     #[serde(default)]
     pub adc_vref: Option<f64>,
